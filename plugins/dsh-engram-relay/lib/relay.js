@@ -482,7 +482,13 @@ export class EngramRelay {
                     return decision;
                 if (alreadyPresent(msgs.slice(-3), injection))
                     return decision;
-                return { ...decision, messages: [...msgs, { role: 'user', content: [{ type: 'text', text: injection }] }] };
+                return {
+                    ...decision,
+                    messages: [...msgs, createUserMessage({
+                            source: { kind: 'plugin', plugin: 'dsh-engram-relay' },
+                            content: [{ type: 'text', text: injection }],
+                        })],
+                };
             }
             catch (error) {
                 this.noteInjectionFailure(error);
