@@ -78,3 +78,84 @@ test('i8 skipReasonText 五种原因都有人读文本', () => {
     assert.ok(t.length >= 5, `${why} 的原因文本太短：${t}`)
   }
 })
+
+test('i9 agent/pre-step 记忆注入消息包含 id 与 plugin source（issue #16 回归）', async () => {
+  const { registerHooks } = await import('node:module')
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { randomUUID } = await import('node:crypto')
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '@deepseek-ai/dsh-llm') {
+        return { url: 'mock:dsh-llm', shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === 'mock:dsh-llm') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const ReasoningEffortId = (v) => v;
+            export const createUserMessage = (input) => ({
+              id: ${JSON.stringify(randomUUID())},
+              role: 'user',
+              ...input,
+            });
+          `,
+        }
+      }
+      return nextLoad(url, context)
+    },
+  })
+
+  const storeDir = mkdtempSync(join(tmpdir(), 'engram-relay-test-'))
+  try {
+    const { EngramRelay } = await import('../lib/relay.js')
+    const listeners = new Map()
+    const ctx = {
+      on(event, fn) {
+        listeners.set(event, fn)
+        return () => listeners.delete(event)
+      },
+      effect(fn) {
+        return fn()
+      },
+      inject() {
+        return () => {}
+      },
+      systemPrompt: { context: () => () => {} },
+      logger: { info() {}, warn() {}, debug() {} },
+    }
+    const relay = new EngramRelay(ctx, {
+      enabled: true,
+      storeDir,
+      lingshuAutoStart: false,
+      lingshuVerifyUrl: '',
+    })
+    relay.model.warmup = async () => {}
+    relay.renderMemorySection = () => '<engram-memory>回归记忆段</engram-memory>'
+    relay.install()
+
+    const preStep = listeners.get('agent/pre-step')
+    assert.equal(typeof preStep, 'function')
+
+    const result = await preStep({}, async () => ({ kind: 'continue', messages: [] }))
+    assert.equal(result.messages.length, 1)
+    const injected = result.messages[0]
+    assert.equal(injected.role, 'user')
+    assert.equal(typeof injected.id, 'string', '注入消息必须带 id')
+    assert.ok(injected.id.length > 0, '注入消息 id 不能为空')
+    assert.deepEqual(injected.source, { kind: 'plugin', plugin: 'dsh-engram-relay' })
+    // 复现 session-reference/src/index.ts:159 直接读取 message.source.kind
+    assert.equal(injected.source.kind, 'plugin')
+    assert.deepEqual(injected.content, [{ type: 'text', text: '<engram-memory>回归记忆段</engram-memory>' }])
+    relay.dispose?.()
+  } finally {
+    hooks.deregister()
+    rmSync(storeDir, { recursive: true, force: true })
+  }
+})

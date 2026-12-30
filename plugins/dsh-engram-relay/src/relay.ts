@@ -479,7 +479,13 @@ export class EngramRelay {
         const injection = this.renderMemorySection()
         if (!injection) return decision
         if (alreadyPresent(msgs.slice(-3), injection)) return decision
-        return { ...(decision as object), messages: [...msgs, { role: 'user', content: [{ type: 'text', text: injection }] }] } as never
+        return {
+          ...(decision as object),
+          messages: [...msgs, createUserMessage({
+            source: { kind: 'plugin', plugin: 'dsh-engram-relay' },
+            content: [{ type: 'text', text: injection }],
+          })],
+        } as never
       } catch (error) {
         this.noteInjectionFailure(error)
         return decision
